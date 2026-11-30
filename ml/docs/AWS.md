@@ -1,6 +1,6 @@
 # Running the price API on AWS
 
-This is the design for serving the price API (`shotti_ml.api`) from AWS Lambda behind a public URL, deployed by GitHub Actions. The files are in the repository and checked offline (below), but nothing has been deployed yet: there is no live URL until the one-time setup has been run.
+This is how the price API (`shotti_ml.api`) is served from AWS Lambda behind a public URL, deployed by GitHub Actions. It has been live since 30 November 2026 in us-east-2: https://z6wrum5hf6rhtfd37zym3t7bxa0intmj.lambda-url.us-east-2.on.aws/health. Warm `/predict` calls take about 0.15 s from Texas. The account is on the AWS Free plan, and a budget alerts on usage before credits at $1 and at $5 a month.
 
 ## How it fits together
 

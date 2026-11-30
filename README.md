@@ -46,7 +46,7 @@ The model behind "The data" is not only a notebook result. It is trained, served
 | **Price API** (`shotti_ml.api`, **FastAPI**) | `POST /predict` prices one car with its 80% range; `GET /health`, `GET /model`. Bad input gets a 422 that names the field |
 | **Drift check** (`python -m shotti_ml.drift`) | Compares new listings with the training data (PSI on numbers, share shifts on categories) and, when prices are known, live error and range coverage. Exits non-zero past set thresholds |
 | **CI** ([ml.yml](.github/workflows/ml.yml)) | On every change to `ml/`: runs the tests, trains a small model on made-up listings, builds the **Docker** image and calls the running container |
-| **AWS deploy** ([deploy.yml](.github/workflows/deploy.yml), [infra/aws](infra/aws)) | Set up, not yet deployed. **CloudFormation** for the same image on **AWS Lambda** behind a public URL, deployed from main by GitHub Actions signing in with **OIDC** (no stored AWS keys), with a smoke test of the live URL. Design, permissions and cost in [ml/docs/AWS.md](ml/docs/AWS.md) |
+| **AWS deploy** ([deploy.yml](.github/workflows/deploy.yml), [infra/aws](infra/aws)) | Live at [z6wrum5h….lambda-url.us-east-2.on.aws](https://z6wrum5hf6rhtfd37zym3t7bxa0intmj.lambda-url.us-east-2.on.aws/health) since 30 November 2026. **CloudFormation** for the same image on **AWS Lambda** behind a public URL, deployed from main by GitHub Actions signing in with **OIDC** (no stored AWS keys), with a smoke test of the live URL. Warm requests take about 0.15 s. Design, permissions and cost in [ml/docs/AWS.md](ml/docs/AWS.md) |
 
 Results from the artifact trained on 22 November 2026:
 
