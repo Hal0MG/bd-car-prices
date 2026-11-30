@@ -1,0 +1,193 @@
+name: Deploy price API to AWS
+
+# Builds the price API image with a model artifact from S3, pushes it to ECR and deploys
+# infra/aws/service.yaml (Lambda behind a Function URL). Signs in to AWS with GitHub's OIDC token:
+# no AWS keys are stored anywhere. Set up once with ml/scripts/aws_bootstrap.ps1; see ml/docs/AWS.md.
+# Until that has been run, the repository variable AWS_DEPLOY_ROLE_ARN is unset and this skips.
+on:
+  push:
+    branches: [main]
+    paths: ["ml/**", "infra/aws/**", ".github/workflows/deploy.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aws-deploy
+  cancel-in-progress: false
+
+env:
+  SERVICE_STACK: shotti-price-service
+  BOOTSTRAP_STACK: shotti-bootstrap
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.gate.outputs.enabled }}
+    steps:
+      - id: gate
+        env:
+          ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          REF: ${{ github.ref }}
+        run: |
+          if [ -z "$ROLE" ]; then
+            echo "::notice title=AWS deploy skipped::Repository variable AWS_DEPLOY_ROLE_ARN is not set. Run ml/scripts/aws_bootstrap.ps1 once to set up AWS (see ml/docs/AWS.md)."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          elif [ "$REF" != "refs/heads/main" ]; then
+            echo "::notice title=AWS deploy skipped::Only main deploys; this run is on $REF."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    needs: gate
+    if: needs.gate.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: ml/pyproject.toml
+      - run: pip install -e ".[dev,api,mlops]"
+      - run: python -m pytest -q
+        env:
+          TZ: America/Chicago
+
+  deploy:
+    needs: [gate, test]
+    if: needs.gate.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # lets the job ask GitHub for an OIDC token to exchange for AWS credentials
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ARTIFACT_VERSION: ${{ vars.SHOTTI_ARTIFACT_VERSION }}
+      ARTIFACT_BUCKET: ${{ vars.SHOTTI_ARTIFACT_BUCKET }}
+      ECR_REPOSITORY_URI: ${{ vars.AWS_ECR_REPOSITORY_URI }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the repository variables
+        run: |
+          missing=""
+          for name in AWS_REGION ARTIFACT_VERSION ARTIFACT_BUCKET ECR_REPOSITORY_URI; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository variables for:$missing. Rerun ml/scripts/aws_bootstrap.ps1."
+            exit 1
+          fi
+          case "$ARTIFACT_VERSION" in
+            *[!A-Za-z0-9._-]*) echo "::error::SHOTTI_ARTIFACT_VERSION has unexpected characters"; exit 1 ;;
+          esac
+          # Tag with the commit and the model, so a new model or a rollback on the same commit
+          # builds and deploys a new image instead of reusing the old one.
+          echo "IMAGE_TAG=$GITHUB_SHA-$ARTIFACT_VERSION" >> "$GITHUB_ENV"
+          echo "IMAGE_URI=$ECR_REPOSITORY_URI:$GITHUB_SHA-$ARTIFACT_VERSION" >> "$GITHUB_ENV"
+
+      - name: Sign in to AWS with OIDC
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: shotti-deploy-${{ github.run_id }}
+
+      - name: Fetch the model artifact
+        run: |
+          aws s3 cp --recursive --only-show-errors \
+            "s3://$ARTIFACT_BUCKET/artifacts/$ARTIFACT_VERSION/" "ml/artifacts/$ARTIFACT_VERSION/"
+          for f in metadata.json metrics.json model.txt difficulty.txt; do
+            test -s "ml/artifacts/$ARTIFACT_VERSION/$f" || { echo "::error::artifact is missing $f"; exit 1; }
+          done
+
+      - name: Build the image
+        working-directory: ml
+        # Lambda takes a single-platform image manifest; provenance and SBOM attestations would make
+        # it an index, which Lambda refuses.
+        run: |
+          docker build --platform linux/amd64 --provenance=false --sbom=false \
+            --build-arg "ARTIFACT=artifacts/$ARTIFACT_VERSION" -t "$IMAGE_URI" .
+
+      - name: Smoke-test the image locally
+        run: |
+          docker run -d --name price -p 8000:8000 "$IMAGE_URI"
+          for i in $(seq 1 30); do curl -fs localhost:8000/health && break; sleep 1; done
+          curl -fs localhost:8000/health
+          echo
+          curl -fs -X POST localhost:8000/predict -H 'content-type: application/json' \
+            -d '{"brand": "Toyota", "model": "Axio", "build_year": 2018, "mileage_km": 60000, "engine_cc": 1500, "fuel": "petrol"}'
+          echo
+          docker rm -f price
+
+      - name: Push the image to ECR
+        run: |
+          registry="${ECR_REPOSITORY_URI%%/*}"
+          repository="${ECR_REPOSITORY_URI#*/}"
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          # Tags are immutable, so a rerun for the same commit and model reuses the image already pushed.
+          if aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$IMAGE_TAG" >/dev/null 2>&1; then
+            echo "Image $IMAGE_TAG is already in ECR."
+          else
+            docker push "$IMAGE_URI"
+          fi
+
+      - name: Deploy the Lambda stack
+        run: |
+          aws cloudformation deploy \
+            --stack-name "$SERVICE_STACK" \
+            --template-file infra/aws/service.yaml \
+            --parameter-overrides "ImageUri=$IMAGE_URI" "BootstrapStackName=$BOOTSTRAP_STACK" \
+            --no-fail-on-empty-changeset
+          url=$(aws cloudformation describe-stacks --stack-name "$SERVICE_STACK" \
+            --query "Stacks[0].Outputs[?OutputKey=='FunctionUrl'].OutputValue" --output text)
+          test -n "$url" && test "$url" != "None"
+          echo "FUNCTION_URL=$url" >> "$GITHUB_ENV"
+
+      - name: Smoke-test the live API
+        run: |
+          base="${FUNCTION_URL%/}"
+          # The first call after a deploy is a cold start: imports and model loading take a few seconds.
+          for i in $(seq 1 10); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$base/health") || code=000
+            [ "$code" = 200 ] && break
+            echo "health returned $code, retrying"; sleep 5
+          done
+          test "$code" = 200
+          curl -fsS "$base/health"; echo
+
+          curl -fsS -X POST "$base/predict" -H 'content-type: application/json' \
+            -d '{"brand": "Toyota", "model": "Axio", "build_year": 2018, "mileage_km": 60000, "engine_cc": 1500, "fuel": "petrol"}' \
+            -o prediction.json
+          cat prediction.json; echo
+          python3 - <<'EOF'
+          import json, os
+          p = json.load(open("prediction.json"))
+          assert isinstance(p["price_bdt"], int) and p["price_bdt"] > 0, p
+          assert p["low_bdt"] <= p["price_bdt"] <= p["high_bdt"], p
+          assert p["model_version"] == os.environ["ARTIFACT_VERSION"], p
+          EOF
+
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$base/predict" \
+            -H 'content-type: application/json' -d '{"brand": "Toyota"}')
+          echo "bad body returned $code"
+          test "$code" = 422
+
+          {
+            echo "### Price API deployed"
+            echo ""
+            echo "- URL: $FUNCTION_URL"
+            echo "- Image: \`$IMAGE_URI\`"
+            echo "- Model artifact: \`$ARTIFACT_VERSION\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - if: failure()
+        run: docker logs price 2>/dev/null || true
