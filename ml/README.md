@@ -208,6 +208,8 @@ docker run --rm -p 8000:8000 shotti-price
 
 Docker is not installed on the machine this was built on, so the image is built in CI. `.github/workflows/ml.yml` runs on any push or pull request that touches `ml/`: it runs the tests, trains a small model on made-up listings (`python -m shotti_ml.synthetic`), builds the image, starts it, and checks `/health`, one prediction and one 422. Nothing is pushed to a registry. The tests never read `data/raw`, which CI doesn't have; the API, artifact, drift and training tests use the same made-up listings.
 
+The image also carries the AWS Lambda Web Adapter, so the same image can run on AWS Lambda. [docs/AWS.md](docs/AWS.md) describes that deployment (CloudFormation, a GitHub Actions deploy that signs in with OIDC, costs, rollback); it is set up but not yet deployed.
+
 ## Limits
 
 - **One day of data.** All the snapshots and Bikroy pages were taken on 28 October 2026. Prices drift, so weekly snapshots are needed to see that, and to tell a slow-selling overpriced car from a fair one.
