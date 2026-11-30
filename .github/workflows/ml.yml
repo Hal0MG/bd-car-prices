@@ -2,9 +2,9 @@ name: ML tests and image
 
 on:
   push:
-    paths: ["ml/**", ".github/workflows/ml.yml"]
+    paths: ["ml/**", "infra/aws/**", ".github/workflows/ml.yml", ".github/workflows/deploy.yml"]
   pull_request:
-    paths: ["ml/**", ".github/workflows/ml.yml"]
+    paths: ["ml/**", "infra/aws/**", ".github/workflows/ml.yml", ".github/workflows/deploy.yml"]
   workflow_dispatch:
 
 permissions:

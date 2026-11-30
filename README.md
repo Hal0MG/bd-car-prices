@@ -46,6 +46,7 @@ The model behind "The data" is not only a notebook result. It is trained, served
 | **Price API** (`shotti_ml.api`, **FastAPI**) | `POST /predict` prices one car with its 80% range; `GET /health`, `GET /model`. Bad input gets a 422 that names the field |
 | **Drift check** (`python -m shotti_ml.drift`) | Compares new listings with the training data (PSI on numbers, share shifts on categories) and, when prices are known, live error and range coverage. Exits non-zero past set thresholds |
 | **CI** ([ml.yml](.github/workflows/ml.yml)) | On every change to `ml/`: runs the tests, trains a small model on made-up listings, builds the **Docker** image and calls the running container |
+| **AWS deploy** ([deploy.yml](.github/workflows/deploy.yml), [infra/aws](infra/aws)) | Set up, not yet deployed. **CloudFormation** for the same image on **AWS Lambda** behind a public URL, deployed from main by GitHub Actions signing in with **OIDC** (no stored AWS keys), with a smoke test of the live URL. Design, permissions and cost in [ml/docs/AWS.md](ml/docs/AWS.md) |
 
 Results from the artifact trained on 22 November 2026:
 
@@ -53,7 +54,7 @@ Results from the artifact trained on 22 November 2026:
 - The saved model reproduces all 34 prices on the site exactly.
 - `/predict` for a 2018 Toyota Axio 1500cc at 60,000 km: **৳22.5 lakh** (range ৳19.7 to 25.8 lakh). The ten such Axios listed have a median of ৳21.8 lakh, and 8 of them fall inside the range.
 - **The drift check catches a real shift.** A model trained only on GarirBazar, checked on 3,019 Bikroy listings: error rises from 6.4% to 9.4%, range coverage falls from 80% to 63%, and the check fails with 10 alerts.
-- **152 tests**, run in CI along with the image build.
+- **176 tests**, run in CI along with the image build.
 
 ## Layout
 
@@ -62,7 +63,8 @@ Results from the artifact trained on 22 November 2026:
   - `src/lib/market.ts` — car catalogue, exchange rates and freight defaults
 - `ml/` — Python price model: a polite collector for current listings, and models with cross-validation and adaptive prediction intervals, validated on 15,400 current listings and a 2021 file (see `ml/README.md` and the one-page `ml/MODEL_CARD.md`). Its results are shown on the site under "The data" (Market, Method, Check)
   - `src/shotti_ml/train.py`, `api.py`, `drift.py` — versioned training with MLflow, the FastAPI service, the drift check
-  - `Dockerfile` — the price API as a container (built and smoke-tested in CI)
+  - `Dockerfile` — the price API as a container (built and smoke-tested in CI), also runnable on AWS Lambda
+- `infra/aws/`: CloudFormation for the AWS deployment (see `ml/docs/AWS.md`)
 - `design-demos/` — the three style directions explored before building
 
 ## Running
@@ -83,7 +85,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m pip install -e ".[dev,api,mlops]"
 .venv/Scripts/python.exe -I -m shotti_ml.train            # needs the listings in ml/data/raw
 .venv/Scripts/python.exe -m uvicorn shotti_ml.api:app --port 8000
-.venv/Scripts/python.exe -m pytest                         # 152 tests, no listings needed
+.venv/Scripts/python.exe -m pytest                         # 176 tests, no listings needed
 ```
 
 ## Rates
